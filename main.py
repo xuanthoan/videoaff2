@@ -56,6 +56,8 @@ class FFmpegRunner:
     @staticmethod
     def _resolve_binary(name: str) -> str:
         candidates = []
+        script_dir = Path(__file__).resolve().parent
+        candidates += [script_dir / f"{name}.exe", script_dir / name]
         if getattr(sys, "frozen", False):
             app_dir = Path(sys.executable).resolve().parent
             candidates += [app_dir / f"{name}.exe", app_dir / name]
@@ -272,10 +274,14 @@ class MainWindow(QMainWindow):
         self.scene_threshold = QSlider(Qt.Horizontal)
         self.scene_threshold.setRange(10, 80)
         self.scene_threshold.setValue(27)
+        self.scene_value_label = QLabel(str(self.scene_threshold.value()))
+        self.scene_threshold.valueChanged.connect(lambda v: self.scene_value_label.setText(str(v)))
 
         self.overlap_slider = QSlider(Qt.Horizontal)
         self.overlap_slider.setRange(0, 20)
         self.overlap_slider.setValue(5)
+        self.overlap_value_label = QLabel(f"{self.overlap_slider.value()}%")
+        self.overlap_slider.valueChanged.connect(lambda v: self.overlap_value_label.setText(f"{v}%"))
 
         self.focus_combo = QComboBox(); self.focus_combo.addItems(["top", "center", "bottom"])
         self.fade_combo = QComboBox(); self.fade_combo.addItems(["linear", "smooth", "strong"])
@@ -308,9 +314,9 @@ class MainWindow(QMainWindow):
 
         box = QGroupBox("Thiết lập")
         gl = QGridLayout(box)
-        gl.addWidget(QLabel("Độ nhạy scene"), 0, 0); gl.addWidget(self.scene_threshold, 0, 1)
+        gl.addWidget(QLabel("Độ nhạy scene"), 0, 0); gl.addWidget(self.scene_threshold, 0, 1); gl.addWidget(self.scene_value_label, 0, 2)
         gl.addWidget(QLabel("Crop ảnh"), 1, 0); gl.addWidget(self.focus_combo, 1, 1)
-        gl.addWidget(QLabel("Overlap %"), 2, 0); gl.addWidget(self.overlap_slider, 2, 1)
+        gl.addWidget(QLabel("Overlap %"), 2, 0); gl.addWidget(self.overlap_slider, 2, 1); gl.addWidget(self.overlap_value_label, 2, 2)
         gl.addWidget(QLabel("Fade kiểu"), 3, 0); gl.addWidget(self.fade_combo, 3, 1)
         gl.addWidget(self.auto_open, 4, 0, 1, 2)
         lay.addWidget(box)
@@ -370,9 +376,9 @@ class MainWindow(QMainWindow):
         ffmpeg_path = FFmpegRunner._resolve_binary("ffmpeg")
         ffprobe_path = FFmpegRunner._resolve_binary("ffprobe")
         missing = []
-        if shutil.which(ffmpeg_path) is None and not Path(ffmpeg_path).exists():
+        if not Path(ffmpeg_path).exists() and shutil.which(ffmpeg_path) is None:
             missing.append("ffmpeg")
-        if shutil.which(ffprobe_path) is None and not Path(ffprobe_path).exists():
+        if not Path(ffprobe_path).exists() and shutil.which(ffprobe_path) is None:
             missing.append("ffprobe")
         if missing:
             QMessageBox.critical(
