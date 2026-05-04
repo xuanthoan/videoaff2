@@ -1,5 +1,6 @@
 import json
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -178,6 +179,21 @@ class ProcessingWorker(QThread):
         data = self._ffprobe_json(video)
         return float(data["format"]["duration"])
 
+    def _safe_output_name(self, stem: str) -> str:
+        cleaned = re.sub(r'[<>:"/\\\\|?*\\x00-\\x1F]', "_", stem).strip().strip(".")
+        return cleaned or "output_video"
+
+    def _validate_output_file(self, out_file: Path):
+        if not out_file.exists():
+            raise RuntimeError(f"File output không tồn tại: {out_file}")
+        if out_file.stat().st_size < 1024:
+            raise RuntimeError(f"File output quá nhỏ/bị lỗi: {out_file}")
+        probe = self._ffprobe_json(out_file)
+        streams = probe.get("streams", [])
+        has_video = any(s.get("codec_type") == "video" for s in streams)
+        if not has_video:
+            raise RuntimeError(f"Output không có video stream hợp lệ: {out_file}")
+
     def process_video(self, video: Path, image: Path):
         self.log.emit(f"Đang xử lý: {video.name} | Ảnh: {image.name}")
         with tempfile.TemporaryDirectory(prefix="vshuffle_") as td:
@@ -251,11 +267,17 @@ class ProcessingWorker(QThread):
                 "-filter_complex", fc, "-map", "[vout]", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "18", str(composed)
             ])
 
-            out = self.output_dir / f"{video.stem}_processed.mp4"
+            safe_name = self._safe_output_name(video.stem)
+            out = self.output_dir.resolve() / f"{safe_name}_processed.mp4"
+            tmp_out = td / "final_output.mp4"
             try:
-                self.runner.run([self.runner.ffmpeg_bin, "-y", "-i", str(composed), "-i", str(audio), "-c:v", "copy", "-c:a", "aac", str(out)])
+                self.runner.run([self.runner.ffmpeg_bin, "-y", "-i", str(composed), "-i", str(audio), "-c:v", "copy", "-c:a", "aac", str(tmp_out)])
             except Exception:
-                self.runner.run([self.runner.ffmpeg_bin, "-y", "-i", str(composed), "-i", str(audio), "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", str(out)])
+                self.runner.run([self.runner.ffmpeg_bin, "-y", "-i", str(composed), "-i", str(audio), "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", str(tmp_out)])
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(tmp_out), str(out))
+            self._validate_output_file(out)
+            self.log.emit(f"📁 Output: {out}")
 
 
 class MainWindow(QMainWindow):
