@@ -1,13 +1,10 @@
 import json
-import math
-import os
 import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -53,6 +50,31 @@ class FFmpegRunner:
     def __init__(self):
         self._lock = threading.Lock()
         self._procs: List[subprocess.Popen] = []
+        self.ffmpeg_bin = self._resolve_binary("ffmpeg")
+        self.ffprobe_bin = self._resolve_binary("ffprobe")
+
+    @staticmethod
+    def _resolve_binary(name: str) -> str:
+        candidates = []
+        if getattr(sys, "frozen", False):
+            app_dir = Path(sys.executable).resolve().parent
+            candidates += [app_dir / f"{name}.exe", app_dir / name]
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                mp = Path(meipass)
+                candidates += [mp / f"{name}.exe", mp / name]
+        cwd = Path.cwd()
+        candidates += [cwd / f"{name}.exe", cwd / name]
+        for c in candidates:
+            if c.exists():
+                return str(c)
+        found = shutil.which(name)
+        if found:
+            return found
+        found_exe = shutil.which(f"{name}.exe")
+        if found_exe:
+            return found_exe
+        return name
 
     def run(self, cmd: List[str], cwd: Optional[Path] = None):
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(cwd) if cwd else None, text=True)
@@ -118,7 +140,7 @@ class ProcessingWorker(QThread):
         self.done.emit()
 
     def _ffprobe_json(self, path: Path):
-        cmd = ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)]
+        cmd = [self.runner.ffprobe_bin, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)]
         out = self.runner.run(cmd)
         return json.loads(out)
 
@@ -159,7 +181,7 @@ class ProcessingWorker(QThread):
         with tempfile.TemporaryDirectory(prefix="vshuffle_") as td:
             td = Path(td)
             audio = td / "audio.aac"
-            self.runner.run(["ffmpeg", "-y", "-i", str(video), "-vn", "-c:a", "aac", str(audio)])
+            self.runner.run([self.runner.ffmpeg_bin, "-y", "-i", str(video), "-vn", "-c:a", "aac", str(audio)])
 
             scenes = self._scene_ranges(video)
             if len(scenes) <= 1:
@@ -172,7 +194,7 @@ class ProcessingWorker(QThread):
                     continue
                 seg = td / f"seg_{idx:04d}.mp4"
                 self.runner.run([
-                    "ffmpeg", "-y", "-ss", f"{st:.3f}", "-to", f"{en:.3f}", "-i", str(video),
+                    self.runner.ffmpeg_bin, "-y", "-ss", f"{st:.3f}", "-to", f"{en:.3f}", "-i", str(video),
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-an", str(seg)
                 ])
                 seg_files.append(seg)
@@ -187,7 +209,7 @@ class ProcessingWorker(QThread):
             list_txt = td / "concat.txt"
             list_txt.write_text("\n".join([f"file '{p.as_posix()}'" for p in ordered]), encoding="utf-8")
             shuffled = td / "shuffled.mp4"
-            self.runner.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_txt), "-c", "copy", str(shuffled)])
+            self.runner.run([self.runner.ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_txt), "-c", "copy", str(shuffled)])
 
             w, h = self._video_dims(shuffled)
             overlap_h = max(0, int(round(h * self.settings.overlap_percent / 100.0)))
@@ -223,15 +245,15 @@ class ProcessingWorker(QThread):
 
             composed = td / "composed.mp4"
             self.runner.run([
-                "ffmpeg", "-y", "-i", str(shuffled), "-i", str(image),
+                self.runner.ffmpeg_bin, "-y", "-i", str(shuffled), "-i", str(image),
                 "-filter_complex", fc, "-map", "[vout]", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "18", str(composed)
             ])
 
             out = self.output_dir / f"{video.stem}_processed.mp4"
             try:
-                self.runner.run(["ffmpeg", "-y", "-i", str(composed), "-i", str(audio), "-c:v", "copy", "-c:a", "aac", str(out)])
+                self.runner.run([self.runner.ffmpeg_bin, "-y", "-i", str(composed), "-i", str(audio), "-c:v", "copy", "-c:a", "aac", str(out)])
             except Exception:
-                self.runner.run(["ffmpeg", "-y", "-i", str(composed), "-i", str(audio), "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", str(out)])
+                self.runner.run([self.runner.ffmpeg_bin, "-y", "-i", str(composed), "-i", str(audio), "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", str(out)])
 
 
 class MainWindow(QMainWindow):
@@ -344,6 +366,22 @@ class MainWindow(QMainWindow):
         images = [Path(self.image_list.item(i).text()) for i in range(self.image_list.count())]
         if not videos or not images:
             QMessageBox.warning(self, "Thiếu dữ liệu", "Vui lòng thêm video và ảnh.")
+            return
+        ffmpeg_path = FFmpegRunner._resolve_binary("ffmpeg")
+        ffprobe_path = FFmpegRunner._resolve_binary("ffprobe")
+        missing = []
+        if shutil.which(ffmpeg_path) is None and not Path(ffmpeg_path).exists():
+            missing.append("ffmpeg")
+        if shutil.which(ffprobe_path) is None and not Path(ffprobe_path).exists():
+            missing.append("ffprobe")
+        if missing:
+            QMessageBox.critical(
+                self,
+                "Thiếu công cụ FFmpeg",
+                "Không tìm thấy: "
+                + ", ".join(missing)
+                + "\\nHãy đặt ffmpeg/ffprobe vào PATH hoặc cùng thư mục với file chạy (.exe).",
+            )
             return
         self.log_box.clear()
         self.progress.setValue(0)
