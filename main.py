@@ -180,7 +180,7 @@ class ProcessingWorker(QThread):
         return float(data["format"]["duration"])
 
     def _safe_output_name(self, stem: str) -> str:
-        cleaned = re.sub(r'[<>:"/\\\\|?*\\x00-\\x1F]', "_", stem).strip().strip(".")
+        cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1F]', "_", stem).strip().strip(".")
         return cleaned or "output_video"
 
     def _validate_output_file(self, out_file: Path):
@@ -309,10 +309,19 @@ class MainWindow(QMainWindow):
         self.fade_combo = QComboBox(); self.fade_combo.addItems(["linear", "smooth", "strong"])
         self.auto_open = QCheckBox("Tự mở thư mục output sau khi xong")
 
-        self.output_dir = Path(self.settings_store.value("last_openable_output", str(Path.cwd() / "output_processed")))
+        default_out = self._default_output_dir()
+        self.output_dir = Path(self.settings_store.value("last_openable_output", str(default_out)))
         self.output_label = QLabel(str(self.output_dir))
 
         self._build_ui()
+
+    @staticmethod
+    def _default_output_dir() -> Path:
+        if getattr(sys, "frozen", False):
+            base = Path(sys.executable).resolve().parent
+        else:
+            base = Path(__file__).resolve().parent
+        return base / "output_processed"
 
     def _build_ui(self):
         root = QWidget(); self.setCentralWidget(root)
