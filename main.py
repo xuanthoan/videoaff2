@@ -231,9 +231,11 @@ class ProcessingWorker(QThread):
 
             w, h = self._video_dims(shuffled)
             overlap_h = max(0, int(round(h * self.settings.overlap_percent / 100.0)))
-            main_h = int(round(h * (0.70 - self.settings.overlap_percent / 100.0)))
-            image_h = h - (main_h + overlap_h)
-            if main_h <= 0 or image_h <= 0:
+            image_total_h = int(round(h * 0.35))
+            main_h = h - image_total_h  # cố định 65% H
+            visible_video_total = main_h + overlap_h
+            video_shift_y = h - visible_video_total
+            if main_h <= 0 or image_total_h <= 0 or visible_video_total > h:
                 raise RuntimeError("Overlap % làm layout không hợp lệ")
 
             focus_expr = {
@@ -248,17 +250,18 @@ class ProcessingWorker(QThread):
             }[self.settings.fade_curve]
 
             filters = [
-                f"[1:v]scale={w}:-1,crop={w}:{image_h}:0:{focus_expr}[img]",
-                f"[0:v]crop={w}:{main_h}:0:{h-int(round(h*0.70))}[main]",
+                f"[1:v]scale={w}:-1,crop={w}:{image_total_h}:0:{focus_expr}[img]",
+                f"[0:v]crop={w}:{visible_video_total}:0:{video_shift_y}[vidvis]",
+                f"[vidvis]crop={w}:{main_h}:0:0[main]",
             ]
             if overlap_h > 0:
-                filters.append(f"[main]crop={w}:{overlap_h}:0:{max(main_h-overlap_h,0)},format=yuva420p,geq=lum='p(X,Y)':a='{fade_expr}'[fade]")
+                filters.append(f"[vidvis]crop={w}:{overlap_h}:0:{main_h},format=yuva420p,geq=lum='p(X,Y)':a='{fade_expr}'[fade]")
                 filters.append(f"[imgpad][main]overlay=0:0[v1]")
                 filters.append(f"[v1][fade]overlay=0:{main_h}[vout]")
             else:
                 filters.append(f"[imgpad][main]overlay=0:0[vout]")
             filters.insert(2, f"color=c=black:s={w}x{h}:d=1[base]")
-            filters.insert(3, f"[base][img]overlay=0:{h-image_h}[imgpad]")
+            filters.insert(3, f"[base][img]overlay=0:{h-image_total_h}[imgpad]")
             fc = ";".join(filters)
 
             composed = td / "composed.mp4"
